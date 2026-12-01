@@ -23,7 +23,7 @@ function project(name, id, ticketTitle) {
   };
 }
 
-function runApp({ saved, injected }) {
+function runApp({ saved, injected, browserCrypto = crypto }) {
   const values = new Map();
   if (saved) values.set("cardloft-workspace", JSON.stringify(saved));
   const nodes = {
@@ -44,7 +44,7 @@ function runApp({ saved, injected }) {
     window: { __CARDLOFT_DATA__: injected },
     document,
     localStorage,
-    crypto,
+    crypto: browserCrypto,
     Intl,
     Date,
     console,
@@ -57,6 +57,12 @@ function runApp({ saved, injected }) {
     data: JSON.parse(values.get("cardloft-workspace")),
     html: nodes["#app"].innerHTML
   };
+}
+
+{
+  const browserCrypto = { getRandomValues: crypto.webcrypto.getRandomValues.bind(crypto.webcrypto) };
+  const { data } = runApp({ browserCrypto });
+  assert.match(data.activeProjectId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
 }
 
 {

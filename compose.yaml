@@ -1,0 +1,15 @@
+services:
+  cardloft:
+    build: .
+    user: "101:101"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: local
+    ports:
+      - "${CARDLOFT_BIND:-127.0.0.1}:${CARDLOFT_PORT:-3300}:8080"

@@ -44,6 +44,18 @@ Cardloft uses the Microsoft Edge WebView2 Runtime, which is already installed on
 
 Back up or move that file to keep your boards. Every change is written to the file and to the web view's local storage, so a reload never loses work.
 
+## Run in Docker
+
+From the repository root, run:
+
+```bash
+docker compose up -d --build
+```
+
+Open [http://localhost:3300](http://localhost:3300). Set `CARDLOFT_PORT` to change the host port. The container runs as a non-root user and serves the static app. For access from another computer, run a TLS reverse proxy or set `CARDLOFT_BIND` to the interface you want to publish. The standalone app has no built-in authentication.
+
+Boards are stored in the browser's local storage for that URL and browser profile. A different URL or profile has its own workspace.
+
 ## Building from source
 
 Both builds run on macOS with Command Line Tools installed. The Windows build also needs the [.NET SDK](https://dotnet.microsoft.com/download) (8 or newer).

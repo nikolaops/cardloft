@@ -131,7 +131,8 @@
   }
 
   const team = $('meta[name="cardloft-mode"][content="team"]') ? {
-    me: null, members: [], revision: 0, saving: false, refreshing: false, dirty: false,
+    localAuth: Boolean($('meta[name="cardloft-auth"][content="local"]')),
+    sso: Boolean($('meta[name="cardloft-sso"][content="enabled"]')), me: null, members: [], revision: 0, saving: false, refreshing: false, dirty: false,
     status: "saved", message: "All changes saved", filter: "all"
   } : null;
   let portfolio = team ? null : normalize(selectStoredCandidate(readFallback(), window.__CARDLOFT_DATA__));
@@ -140,12 +141,13 @@
   let toastTimer;
   let pointerDrag = null;
   let suppressCardClickUntil = 0;
+  let teamPoller;
 
   async function teamRequest(path = "/api/team", method = "GET", body) {
     const headers = method === "GET" ? {} : {
       "Content-Type": "application/json",
       "X-Cardloft-Request": "1",
-      "X-Cardloft-Editing-User": team.me.id
+      ...(team.me ? { "X-Cardloft-Editing-User": team.me.id } : {})
     };
     const response = await fetch(path, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
@@ -178,10 +180,119 @@
     $("#app").innerHTML = '<div class="empty" role="status"><p>Loading shared workspace…</p></div>';
     try {
       applyTeamSnapshot(await teamRequest());
-      window.setInterval(refreshTeam, 8000);
+      watchTeam();
     } catch (error) {
+      if (team.localAuth && error.status === 401) {
+        const failed = new URLSearchParams(window.location.search).get("sso") === "failed";
+        if (failed) window.history.replaceState(null, "", "/");
+        return showLogin(false, failed ? "SSO sign-in failed. Check that your Cardloft account is mapped and your SSO account has access." : "");
+      }
       $("#app").innerHTML = `<div class="empty"><div><h2>Unable to open workspace</h2>
         <p>${esc(error.message)}</p><button class="button" data-action="team-start">Try again</button></div></div>`;
+    }
+  }
+
+  function watchTeam() {
+    window.clearInterval(teamPoller);
+    teamPoller = window.setInterval(refreshTeam, 8000);
+  }
+
+  function showLogin(activate = false, message = "") {
+    $("#app").innerHTML = `<main class="team-login">
+      <form class="modal" id="team-login-form" data-activate="${activate}">
+        <div class="modal-head"><div><h1 style="margin:0;font-size:20px">Cardloft</h1>
+          <p>${activate ? "Activate your team account" : "Sign in to your team workspace"}</p></div></div>
+        <div class="modal-body">
+          <div class="field"><label for="login-username">Username</label>
+            <input id="login-username" name="username" autocomplete="username" maxlength="80" required></div>
+          ${activate ? `<div class="field"><label for="login-code">Setup code</label>
+            <input id="login-code" name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required></div>` : ""}
+          <div class="field"><label for="login-password">Password</label>
+            <input id="login-password" name="password" type="password" autocomplete="${activate ? "new-password" : "current-password"}"
+              ${activate ? 'minlength="12"' : ""} maxlength="128" required></div>
+          <p class="team-auth-message" role="status">${esc(message)}</p>
+          ${team.sso && !activate ? '<div class="team-sso"><a class="button" href="/api/auth/sso">Sign in with SSO</a></div>' : ""}
+        </div>
+        <div class="modal-foot">
+          <button class="button" type="button" data-action="${activate ? "team-show-login" : "team-show-activate"}">${activate ? "Back to sign in" : "Use a setup code"}</button>
+          <span class="spacer"></span>
+          <button class="button primary" type="submit">${activate ? "Activate account" : "Sign in"}</button>
+        </div>
+      </form>
+    </main>`;
+    $("#login-username").focus();
+  }
+
+  async function signInTeam(form, data) {
+    const activate = form.dataset.activate === "true";
+    const button = $('button[type="submit"]', form);
+    const status = $(".team-auth-message", form);
+    button.disabled = true;
+    status.textContent = activate ? "Activating account…" : "Signing in…";
+    try {
+      const body = { username: data.get("username").trim(), password: data.get("password") };
+      if (activate) body.code = data.get("code").trim();
+      const result = await teamRequest(activate ? "/api/auth/activate" : "/api/auth/login", "POST", body);
+      applyTeamSnapshot(result);
+      watchTeam();
+    } catch (error) {
+      status.textContent = error.message;
+      button.disabled = false;
+    }
+  }
+
+  function endTeamSession(message) {
+    window.clearInterval(teamPoller);
+    team.me = null;
+    team.members = [];
+    team.status = "saved";
+    team.message = "All changes saved";
+    team.filter = "all";
+    portfolio = null;
+    state = null;
+    ui.screen = "kanban";
+    ui.selectedSprintId = null;
+    closeModal();
+    showLogin(false, message);
+  }
+
+  async function signOutTeam() {
+    if (team.dirty || team.saving) return toast("Save or download your changes before signing out.");
+    try {
+      await teamRequest("/api/auth/logout", "POST", {});
+      endTeamSession("You have signed out.");
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  function showPasswordForm() {
+    showModal(`<form class="modal" id="team-password-form" aria-labelledby="team-password-title">
+      <div class="modal-head"><h2 id="team-password-title">Change password</h2></div>
+      <div class="modal-body">
+        <div class="field"><label for="team-current-password">Current password</label>
+          <input id="team-current-password" type="password" name="current" autocomplete="current-password" maxlength="128" required></div>
+        <div class="field"><label for="team-new-password">New password</label>
+          <input id="team-new-password" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required></div>
+        <p class="team-auth-message" role="status"></p>
+      </div>
+      <div class="modal-foot"><button type="button" class="button" data-action="team">Back</button><span class="spacer"></span>
+        <button type="submit" class="button primary">Change password</button></div>
+    </form>`);
+  }
+
+  async function changeTeamPassword(form, data) {
+    const button = $('button[type="submit"]', form);
+    const status = $(".team-auth-message", form);
+    button.disabled = true;
+    status.textContent = "Changing password…";
+    try {
+      await teamRequest("/api/auth/password", "POST", { current: data.get("current"), password: data.get("password") });
+      if ($("#team-password-form")) showTeam();
+      toast("Password changed. Other sessions were signed out.");
+    } catch (error) {
+      status.textContent = error.message;
+      button.disabled = false;
     }
   }
 
@@ -196,7 +307,8 @@
       if (changed) applyTeamSnapshot(data);
       if (team.status !== "saved") setTeamStatus("saved", "All changes saved");
     } catch (error) {
-      setTeamStatus("error", error.message);
+      if (team.localAuth && error.status === 401) endTeamSession("Your session ended. Sign in again.");
+      else setTeamStatus("error", error.message);
     } finally {
       team.refreshing = false;
     }
@@ -258,7 +370,7 @@
     const url = URL.createObjectURL(new Blob([JSON.stringify(portfolio, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "cardloft-workspace-draft.json";
+    link.download = "cardloft-workspace.json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -296,32 +408,114 @@
 
   function selectAssignee(selected = null) {
     const members = team.members.filter(member => member.active || member.id === selected);
-    return `<div class="field"><label for="ticket-assignee">Assignee</label><select id="ticket-assignee" name="assigneeId">
+    return `<div class="field"><label for="ticket-assignee">Assign to</label><select id="ticket-assignee" name="assigneeId">
       <option value="">Unassigned</option>
       ${members.map(member => `<option value="${esc(member.id)}" ${member.id === selected ? "selected" : ""}>${esc(member.username)}${member.active ? "" : " (suspended)"}</option>`).join("")}
     </select></div>`;
   }
 
-  function showTeam() {
+  function showTeam(setup = null) {
     const rows = [...team.members].sort((a, b) => a.username.localeCompare(b.username)).map(member => `
       <li class="team-member"><div><strong>${esc(member.username)}</strong>
-        <small>${member.active ? (member.admin ? "Administrator" : "Member") : "Suspended"}</small></div>
-        ${team.me.admin && !member.admin ? `<button class="button" data-action="team-member"
-          data-member-id="${esc(member.id)}" aria-label="${member.active ? "Suspend" : "Restore"} ${esc(member.username)}">${member.active ? "Suspend" : "Restore"}</button>` : ""}
+        <small>${!member.active ? "Suspended" : member.pending ? "Awaiting setup" : member.admin ? "Administrator" : "Member"}</small></div>
+        ${team.me.admin && (!member.admin || team.sso) ? `<div class="team-member-actions">
+          ${team.sso ? `<button class="button" data-action="team-map" data-member-id="${esc(member.id)}"
+            aria-label="SSO mapping for ${esc(member.username)}">SSO mapping</button>` : ""}
+          ${team.localAuth && member.active && !member.admin ? `<button class="button" data-action="team-reset" data-member-id="${esc(member.id)}"
+            aria-label="New setup code for ${esc(member.username)}">New setup code</button>` : ""}
+          ${!member.admin ? `<button class="button" data-action="team-member" data-member-id="${esc(member.id)}"
+            aria-label="${member.active ? "Suspend" : "Restore"} ${esc(member.username)}">${member.active ? "Suspend" : "Restore"}</button>` : ""}
+        </div>` : ""}
       </li>`).join("");
     showModal(`
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="team-title">
         <div class="modal-head"><div><h2 id="team-title">Team members</h2><p>Signed in as ${esc(team.me.username)}</p></div></div>
-        <div class="modal-body"><p class="created">Members appear after their first sign-in.</p>
+        <div class="modal-body">
+          <p class="created">${team.localAuth ? "Share setup codes privately. They expire after 24 hours and can be used once." : "Members appear after their first sign-in."}</p>
+          ${team.localAuth && team.me.admin ? `<form id="team-member-form" class="team-member-form">
+            <label for="team-new-username">Username</label>
+            <input id="team-new-username" name="username" maxlength="80" required>
+            ${team.sso ? ssoFields() : ""}
+            <button class="button primary" type="submit">Create member</button>
+          </form>` : ""}
+          ${setup ? `<div class="field team-setup-code"><label for="team-setup-code">Password setup code for ${esc(setup.username)}</label>
+            <input id="team-setup-code" value="${esc(setup.code)}" readonly>
+            <p class="created" role="status">Copy this code before closing the panel. It is shown only once.</p>
+          </div>` : ""}
           <ul class="team-members">${rows}</ul>
+          ${team.me.admin ? '<button class="button" data-action="team-download">Export workspace</button>' : ""}
           ${readFallback() ? '<button class="button" data-action="team-import">Import projects from this browser</button>' : ""}
           <div class="field team-import"><label for="team-draft-file">Import a Cardloft draft</label>
             <input id="team-draft-file" type="file" accept=".json,application/json">
           </div>
         </div>
-        <div class="modal-foot"><span class="spacer"></span><button class="button" data-close-modal>Done</button></div>
+        <div class="modal-foot">${team.localAuth ? '<button class="button" data-action="team-password">Change password</button><button class="button" data-action="team-logout">Sign out</button>' : ""}<span class="spacer"></span><button class="button" data-close-modal>Done</button></div>
       </div>`);
-    $(".modal [data-close-modal]")?.focus();
+    if (setup) $("#team-setup-code")?.select();
+    else $(".modal [data-close-modal]")?.focus();
+  }
+
+  function ssoFields(member = {}) {
+    return `<div class="team-sso-fields">
+      <div class="field"><label for="team-sso-email">SSO email</label>
+        <input id="team-sso-email" name="email" type="email" value="${esc(member.email)}" maxlength="254"></div>
+      <div class="field"><label for="team-sso-username">Expected SSO username (optional)</label>
+        <input id="team-sso-username" name="ssoUsername" value="${esc(member.expectedSsoUsername)}" maxlength="150"></div>
+    </div>`;
+  }
+
+  function showSsoMapping(id) {
+    const member = team.members.find(entry => entry.id === id);
+    if (!member) return;
+    showModal(`<form class="modal" id="team-sso-map" data-member-id="${esc(id)}" aria-labelledby="team-sso-title">
+      <div class="modal-head"><div><h2 id="team-sso-title">SSO mapping</h2><p>${esc(member.username)}</p></div></div>
+      <div class="modal-body">
+        ${ssoFields(member)}
+        <p class="created">${member.ssoLinked ? `Linked SSO username: ${esc(member.ssoUsername)}` : "The account will link after a verified SSO sign-in."}</p>
+        <p class="created">Clear both fields to remove SSO access for this account.</p>
+        <p class="team-auth-message" role="status"></p>
+      </div>
+      <div class="modal-foot"><button class="button" type="button" data-action="team">Back</button><span class="spacer"></span>
+        <button class="button primary" type="submit">Save mapping</button></div>
+    </form>`);
+  }
+
+  async function saveSsoMapping(form, data) {
+    const button = $('button[type="submit"]', form);
+    const status = $(".team-auth-message", form);
+    button.disabled = true;
+    status.textContent = "Saving mapping…";
+    try {
+      const result = await teamRequest(`/api/team/members/${encodeURIComponent(form.dataset.memberId)}/sso`, "PATCH", {
+        email: data.get("email"), ssoUsername: data.get("ssoUsername")
+      });
+      team.members = result.members;
+      team.me = result.me;
+      render();
+      if ($("#team-sso-map")) showTeam();
+      toast("SSO mapping saved");
+    } catch (error) {
+      status.textContent = error.message;
+      button.disabled = false;
+    }
+  }
+
+  async function issueSetupCode(button, path, body) {
+    button.disabled = true;
+    try {
+      const data = await teamRequest(path, "POST", body);
+      team.members = data.members;
+      if ($("#team-title")) showTeam(data.setup);
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message);
+    }
+  }
+
+  function resetTeamMember(button) {
+    const member = team.members.find(item => item.id === button.dataset.memberId);
+    if (!member || !confirm(`Issue a new setup code for ${member.username}? This ends their existing sessions and resets their password.`)) return;
+    return issueSetupCode(button, `/api/team/members/${encodeURIComponent(member.id)}/setup-code`, {});
   }
 
   async function changeMembership(button) {
@@ -459,7 +653,13 @@
           </div>
           <div class="projects-heading"><span>Projects</span><button data-action="new-project" title="Create project">${icons.plus}</button></div>
           <div class="project-list">${projectListHTML()}</div>
-          <div class="sidebar-footer">${team ? `<button data-action="team">${icons.team}<span>Team members</span></button>` : ""}<button data-action="settings">${icons.settings}<span>Manage selected project</span></button></div>
+          <div class="sidebar-footer">
+            ${team ? `<div class="team-identity"><strong>${esc(team.me.username)}</strong>
+              ${team.me.email ? `<small>${esc(team.me.email)}</small>` : ""}</div>
+              <button data-action="team">${icons.team}<span>Team members</span></button>` : ""}
+            <button data-action="settings">${icons.settings}<span>${team ? "Project settings" : "Manage selected project"}</span></button>
+            ${team?.localAuth ? '<button class="team-logout" data-action="team-logout">Sign out</button>' : ""}
+          </div>
         </aside>
         <main class="content">
           <header class="topbar">
@@ -860,6 +1060,12 @@
 
     const action = actionElement.dataset.action;
     if (action === "team-start") return startTeam();
+    if (action === "team-show-login") return showLogin();
+    if (action === "team-show-activate") return showLogin(true);
+    if (action === "team-logout") return signOutTeam();
+    if (action === "team-password") return showPasswordForm();
+    if (action === "team-map") return showSsoMapping(actionElement.dataset.memberId);
+    if (action === "team-reset") return resetTeamMember(actionElement);
     if (action === "team") return showTeam();
     if (action === "team-retry") return saveTeam();
     if (action === "team-reload") return reloadTeam();
@@ -923,6 +1129,15 @@
     event.preventDefault();
     const form = event.target;
     const data = new FormData(form);
+    if (form.id === "team-login-form") return signInTeam(form, data);
+    if (form.id === "team-password-form") return changeTeamPassword(form, data);
+    if (form.id === "team-sso-map") return saveSsoMapping(form, data);
+    if (form.id === "team-member-form") {
+      return issueSetupCode($('button[type="submit"]', form), "/api/team/members", {
+        username: data.get("username"),
+        ...(team.sso ? { email: data.get("email"), ssoUsername: data.get("ssoUsername") } : {})
+      });
+    }
 
     if (form.id === "note-form") {
       const existingNote = state.notes.find(note => note.id === form.dataset.noteId);

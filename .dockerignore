@@ -4,3 +4,7 @@
 !web/**
 !server.js
 !workspace.js
+!local-auth.js
+!oidc.js
+!package.json
+!package-lock.json

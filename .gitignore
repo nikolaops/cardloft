@@ -3,3 +3,6 @@ build/
 windows/bin/
 windows/obj/
 .env
+
+.cardloft/
+node_modules/

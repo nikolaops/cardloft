@@ -1,0 +1,20 @@
+services:
+  cardloft:
+    build:
+      target: team
+    user: "1000:1000"
+    environment:
+      CARDLOFT_AUTH_MODE: local
+      CARDLOFT_LOCAL_ADMIN: ${CARDLOFT_LOCAL_ADMIN:-admin}
+      CARDLOFT_SETUP_KEY_FILE: /run/cardloft/setup.key
+    volumes:
+      - cardloft_local_data:/var/lib/cardloft
+      - type: bind
+        source: ./.cardloft/setup.key
+        target: /run/cardloft/setup.key
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  cardloft_local_data:

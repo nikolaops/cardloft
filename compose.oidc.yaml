@@ -1,0 +1,15 @@
+services:
+  cardloft:
+    environment:
+      CARDLOFT_OIDC_ISSUER: ${CARDLOFT_OIDC_ISSUER:?Set the OIDC issuer URL}
+      CARDLOFT_OIDC_CLIENT_ID: ${CARDLOFT_OIDC_CLIENT_ID:?Set the OIDC client ID}
+      CARDLOFT_OIDC_CLIENT_SECRET_FILE: /run/cardloft/oidc-client-secret
+      CARDLOFT_OIDC_REDIRECT_URI: ${CARDLOFT_OIDC_REDIRECT_URI:?Set the HTTPS Cardloft callback URL}
+      CARDLOFT_OIDC_REQUIRED_GROUP: ${CARDLOFT_OIDC_REQUIRED_GROUP:-}
+    volumes:
+      - type: bind
+        source: ./.cardloft/oidc-client-secret
+        target: /run/cardloft/oidc-client-secret
+        read_only: true
+        bind:
+          create_host_path: false

@@ -307,3 +307,38 @@ body.dragging-ticket, body.dragging-ticket * { cursor: grabbing !important; }
   .team-shell .top-actions .button { min-height: 44px; }
   .team-toolbar { padding: 6px 12px; }
 }
+
+.team-login {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.team-login .modal { width: min(420px, 100%); }
+.team-auth-message { min-height: 1.4em; margin: 0; color: var(--muted); }
+.team-member-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.team-member-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.team-member-form input { width: auto; flex: 1; min-width: 120px; }
+.team-setup-code { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; }
+
+.team-identity {
+  min-width: 0;
+  padding: 8px 9px;
+  font-size: 13px;
+}
+.team-identity strong, .team-identity small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.team-identity small { color: var(--muted); }
+.team-sso { display: flex; }
+.team-sso a { text-decoration: none; }
+.team-sso-fields { flex: 1 1 100%; }
+.team-sso-fields input { width: 100%; }
+
+@media (max-width: 700px) {
+  .team-shell .sidebar-footer { flex-wrap: wrap; }
+  .team-shell .sidebar-footer button { width: auto; }
+  .team-identity { flex: 0 0 100%; }
+}

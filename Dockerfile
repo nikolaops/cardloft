@@ -3,7 +3,9 @@ WORKDIR /app
 RUN apk upgrade --no-cache \
     && mkdir -p /var/lib/cardloft \
     && chown 1000:1000 /var/lib/cardloft
-COPY server.js workspace.js ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY server.js workspace.js local-auth.js oidc.js ./
 COPY web/ ./web/
 USER 1000:1000
 EXPOSE 8080

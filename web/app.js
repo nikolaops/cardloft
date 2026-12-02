@@ -130,12 +130,214 @@
     return portfolio;
   }
 
-  let portfolio = normalize(selectStoredCandidate(readFallback(), window.__CARDLOFT_DATA__));
-  let state = portfolio.projects.find(project => project.id === portfolio.activeProjectId);
-  const ui = { screen: "kanban", selectedSprintId: defaultSprintId(), settingsTab: "project" };
+  const team = $('meta[name="cardloft-mode"][content="team"]') ? {
+    me: null, members: [], revision: 0, saving: false, refreshing: false, dirty: false,
+    status: "saved", message: "All changes saved", filter: "all"
+  } : null;
+  let portfolio = team ? null : normalize(selectStoredCandidate(readFallback(), window.__CARDLOFT_DATA__));
+  let state = portfolio?.projects.find(project => project.id === portfolio.activeProjectId);
+  const ui = { screen: "kanban", selectedSprintId: state ? defaultSprintId() : null, settingsTab: "project" };
   let toastTimer;
   let pointerDrag = null;
   let suppressCardClickUntil = 0;
+
+  async function teamRequest(path = "/api/team", method = "GET", body) {
+    const headers = method === "GET" ? {} : {
+      "Content-Type": "application/json",
+      "X-Cardloft-Request": "1",
+      "X-Cardloft-Editing-User": team.me.id
+    };
+    const response = await fetch(path, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      cache: "no-store", redirect: "error"
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const error = new Error(data.error || "Shared workspace is unavailable.");
+      error.status = response.status;
+      throw error;
+    }
+    return response.json();
+  }
+
+  function applyTeamSnapshot(data) {
+    if (team.me && team.me.id !== data.me.id) {
+      throw new Error("Your sign-in changed. Refresh this tab to use the new account.");
+    }
+    const previousProject = state?.id;
+    team.me = data.me;
+    team.members = data.members;
+    team.revision = data.revision;
+    portfolio = normalize(data.workspace);
+    state = portfolio.projects.find(project => project.id === previousProject) || portfolio.projects[0];
+    if (!state.sprints.some(sprint => sprint.id === ui.selectedSprintId)) ui.selectedSprintId = defaultSprintId();
+    render();
+  }
+
+  async function startTeam() {
+    $("#app").innerHTML = '<div class="empty" role="status"><p>Loading shared workspace…</p></div>';
+    try {
+      applyTeamSnapshot(await teamRequest());
+      window.setInterval(refreshTeam, 8000);
+    } catch (error) {
+      $("#app").innerHTML = `<div class="empty"><div><h2>Unable to open workspace</h2>
+        <p>${esc(error.message)}</p><button class="button" data-action="team-start">Try again</button></div></div>`;
+    }
+  }
+
+  async function refreshTeam() {
+    if (team.refreshing || team.dirty || team.saving || pointerDrag || $(".modal-backdrop") || document.hidden) return;
+    team.refreshing = true;
+    try {
+      const data = await teamRequest();
+      if (data.revision < team.revision || team.dirty || team.saving || pointerDrag || $(".modal-backdrop")) return;
+      const changed = team.revision !== data.revision || JSON.stringify(team.members) !== JSON.stringify(data.members)
+        || JSON.stringify(team.me) !== JSON.stringify(data.me);
+      if (changed) applyTeamSnapshot(data);
+      if (team.status !== "saved") setTeamStatus("saved", "All changes saved");
+    } catch (error) {
+      setTeamStatus("error", error.message);
+    } finally {
+      team.refreshing = false;
+    }
+  }
+
+  function setTeamStatus(status, message) {
+    team.status = status;
+    team.message = message;
+    const element = $("#team-sync");
+    if (element) element.innerHTML = teamStatusHTML();
+  }
+
+  function teamStatusHTML() {
+    const blocked = ["error", "conflict"].includes(team.status) && team.dirty;
+    return `<span role="status">${esc(team.message)}</span>${blocked ? `
+      <div class="team-sync-actions">
+        ${team.status === "error" ? '<button class="button" data-action="team-retry">Retry save</button>' : ""}
+        <button class="button" data-action="team-download">Download draft</button>
+        <button class="button" data-action="team-reload">Load shared workspace</button>
+      </div>` : ""}`;
+  }
+
+  async function saveTeam() {
+    if (!team.dirty || team.saving || team.status === "conflict") return;
+    team.saving = true;
+    team.dirty = false;
+    setTeamStatus("saving", "Saving shared workspace…");
+    try {
+      const data = await teamRequest("/api/team/workspace", "PUT", {
+        revision: team.revision, workspace: portfolio
+      });
+      team.revision = data.revision;
+      setTeamStatus("saved", "All changes saved");
+    } catch (error) {
+      team.dirty = true;
+      setTeamStatus(error.status === 409 ? "conflict" : "error", error.status === 409
+        ? "Someone changed the shared workspace. Download your draft before loading their changes."
+        : `${error.message} Your changes are saved only in this tab.`);
+    } finally {
+      team.saving = false;
+    }
+    if (team.status === "saved" && team.dirty) saveTeam();
+  }
+
+  async function reloadTeam() {
+    if (!confirm("Load the latest workspace and discard the unsaved changes in this tab?")) return;
+    try {
+      const data = await teamRequest();
+      applyTeamSnapshot(data);
+      closeModal();
+      team.dirty = false;
+      setTeamStatus("saved", "All changes saved");
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  function downloadTeamDraft() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(portfolio, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "cardloft-workspace-draft.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function importProjects(candidate, copyExisting = false) {
+    if (!candidate || (!Array.isArray(candidate.projects) && !Array.isArray(candidate.columns))) return;
+    const existingIds = new Set(portfolio.projects.map(project => project.id));
+    const activeMembers = new Set(team.members.filter(member => member.active).map(member => member.id));
+    const projects = normalize(candidate).projects.filter(project => copyExisting || !existingIds.has(project.id)).map(project => {
+      if (existingIds.has(project.id)) {
+        project.id = uid();
+        project.name = `${project.name.slice(0, 485)} (imported)`;
+      }
+      for (const ticket of project.tickets) {
+        if (!activeMembers.has(ticket.assigneeId)) ticket.assigneeId = null;
+      }
+      return project;
+    });
+    if (!projects.length) return toast("These projects are already in the shared workspace.");
+    if (!confirm("Copy these local projects to the shared workspace? All team members can read their tickets, comments and notes.")) return;
+    portfolio.projects.push(...projects);
+    save("Projects imported");
+    closeModal();
+    render();
+  }
+
+  async function importDraft(file) {
+    if (!file) return;
+    try {
+      importProjects(JSON.parse(await file.text()), true);
+    } catch {
+      toast("Unable to read the Cardloft draft.");
+    }
+  }
+
+  function selectAssignee(selected = null) {
+    const members = team.members.filter(member => member.active || member.id === selected);
+    return `<div class="field"><label for="ticket-assignee">Assignee</label><select id="ticket-assignee" name="assigneeId">
+      <option value="">Unassigned</option>
+      ${members.map(member => `<option value="${esc(member.id)}" ${member.id === selected ? "selected" : ""}>${esc(member.username)}${member.active ? "" : " (suspended)"}</option>`).join("")}
+    </select></div>`;
+  }
+
+  function showTeam() {
+    const rows = [...team.members].sort((a, b) => a.username.localeCompare(b.username)).map(member => `
+      <li class="team-member"><div><strong>${esc(member.username)}</strong>
+        <small>${member.active ? (member.admin ? "Administrator" : "Member") : "Suspended"}</small></div>
+        ${team.me.admin && !member.admin ? `<button class="button" data-action="team-member"
+          data-member-id="${esc(member.id)}" aria-label="${member.active ? "Suspend" : "Restore"} ${esc(member.username)}">${member.active ? "Suspend" : "Restore"}</button>` : ""}
+      </li>`).join("");
+    showModal(`
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="team-title">
+        <div class="modal-head"><div><h2 id="team-title">Team members</h2><p>Signed in as ${esc(team.me.username)}</p></div></div>
+        <div class="modal-body"><p class="created">Members appear after their first sign-in.</p>
+          <ul class="team-members">${rows}</ul>
+          ${readFallback() ? '<button class="button" data-action="team-import">Import projects from this browser</button>' : ""}
+          <div class="field team-import"><label for="team-draft-file">Import a Cardloft draft</label>
+            <input id="team-draft-file" type="file" accept=".json,application/json">
+          </div>
+        </div>
+        <div class="modal-foot"><span class="spacer"></span><button class="button" data-close-modal>Done</button></div>
+      </div>`);
+    $(".modal [data-close-modal]")?.focus();
+  }
+
+  async function changeMembership(button) {
+    const member = team.members.find(item => item.id === button.dataset.memberId);
+    if (!member || !confirm(`${member.active ? "Suspend" : "Restore"} Cardloft access for ${member.username}?`)) return;
+    button.disabled = true;
+    try {
+      const data = await teamRequest(`/api/team/members/${encodeURIComponent(member.id)}`, "PATCH", { active: !member.active });
+      team.members = data.members;
+      showTeam();
+      toast(member.active ? "Access suspended" : "Access restored");
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message);
+    }
+  }
 
   function readFallback() {
     try { return JSON.parse(localStorage.getItem("cardloft-workspace")); } catch (_) { return null; }
@@ -155,6 +357,12 @@
   }
 
   function save(message) {
+    if (team) {
+      team.dirty = true;
+      if (!["error", "conflict"].includes(team.status)) saveTeam();
+      else setTeamStatus(team.status, team.message);
+      return;
+    }
     portfolio.activeProjectId = state.id;
     portfolio.updatedAt = now();
     const json = JSON.stringify(portfolio);
@@ -176,7 +384,7 @@
     state = project;
     portfolio.activeProjectId = project.id;
     ui.selectedSprintId = defaultSprintId();
-    save();
+    if (!team) save();
     render();
   }
 
@@ -189,6 +397,7 @@
   }
 
   const icons = {
+    team: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2m1-14a3 3 0 0 1 0 6m2 2a4 4 0 0 1 3 4v2"/></svg>',
     kanban: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg>',
     sprint: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 3 8 12h5l-2 9 6-11h-5l1-7Z"/></svg>',
     backlog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16v13H4zM7 4h10v3M8 11h8M8 15h6"/></svg>',
@@ -220,9 +429,12 @@
   }
 
   function visibleTickets() {
-    if (ui.screen === "backlog") return state.tickets.filter(ticket => !ticket.sprintId);
-    if (ui.screen === "sprint") return state.tickets.filter(ticket => ticket.sprintId === ui.selectedSprintId);
-    return state.tickets;
+    let tickets = state.tickets;
+    if (ui.screen === "backlog") tickets = tickets.filter(ticket => !ticket.sprintId);
+    if (ui.screen === "sprint") tickets = tickets.filter(ticket => ticket.sprintId === ui.selectedSprintId);
+    if (team?.filter === "mine") return tickets.filter(ticket => ticket.assigneeId === team.me.id);
+    if (team?.filter === "unassigned") return tickets.filter(ticket => !ticket.assigneeId);
+    return tickets;
   }
 
   function render() {
@@ -234,20 +446,20 @@
       kanban: ["Kanban board", "All tickets across your workflow"],
       sprint: ["Sprint board", selectedSprint?.goal || "Focus on the work selected for this sprint"],
       backlog: ["Backlog", "Tickets that are not assigned to a sprint"],
-      notes: ["Notes", `Private project notebook for ${projectDisplayName(state)}`]
+      notes: ["Notes", `${team ? "Shared" : "Private"} project notebook for ${projectDisplayName(state)}`]
     };
     const [title, subtitle] = titles[ui.screen];
 
     $("#app").innerHTML = `
-      <div class="shell">
+      <div class="shell${team ? " team-shell" : ""}">
         <aside class="sidebar">
           <div class="sidebar-brand">
             <strong>Cardloft</strong>
-            <span>Offline workspace</span>
+            <span>${team ? "Team workspace" : "Offline workspace"}</span>
           </div>
           <div class="projects-heading"><span>Projects</span><button data-action="new-project" title="Create project">${icons.plus}</button></div>
           <div class="project-list">${projectListHTML()}</div>
-          <div class="sidebar-footer"><button data-action="settings">${icons.settings}<span>Manage selected project</span></button></div>
+          <div class="sidebar-footer">${team ? `<button data-action="team">${icons.team}<span>Team members</span></button>` : ""}<button data-action="settings">${icons.settings}<span>Manage selected project</span></button></div>
         </aside>
         <main class="content">
           <header class="topbar">
@@ -267,6 +479,14 @@
                 : `<button class="button primary" data-action="new-ticket" ${ui.screen === "sprint" && !ui.selectedSprintId ? "disabled" : ""}>${icons.plus}New ticket</button>`}
             </div>
           </header>
+          ${team ? `<div class="team-toolbar">
+            ${isNotes ? "" : `<label>Assignee <select id="team-assignee-filter">
+              <option value="all" ${team.filter === "all" ? "selected" : ""}>All tickets</option>
+              <option value="mine" ${team.filter === "mine" ? "selected" : ""}>Assigned to me</option>
+              <option value="unassigned" ${team.filter === "unassigned" ? "selected" : ""}>Unassigned</option>
+            </select></label>`}
+            <div id="team-sync">${teamStatusHTML()}</div>
+          </div>` : ""}
           ${isNotes ? notesView() : (ui.screen === "sprint" && !state.sprints.length ? emptySprint() : board(tickets))}
         </main>
       </div>`;
@@ -342,9 +562,11 @@
     const labelHTML = labelsFor(ticket).slice(0, 3).map(label =>
       `<span class="pill" style="color:${label.color};background:${label.color}1e">${esc(label.name)}</span>`).join("");
     const priority = { low: ["↓", "#64748b"], medium: ["=", "#3b82f6"], high: ["↑", "#f97316"], urgent: ["!", "#ef4444"] }[ticket.priority];
-    return `<article class="card" data-ticket-id="${ticket.id}">
+    const assignee = team?.members.find(member => member.id === ticket.assigneeId);
+    return `<article class="card" data-ticket-id="${ticket.id}"${team ? ` role="button" tabindex="0" aria-label="${esc(ticket.title)}"` : ""}>
       <div class="card-title">${esc(ticket.title)}</div>
       ${labelHTML ? `<div class="labels">${labelHTML}</div>` : ""}
+      ${assignee ? `<span class="card-assignee" title="Assigned to ${esc(assignee.username)}">${esc(assignee.username)}${assignee.active ? "" : " (suspended)"}</span>` : ""}
       <div class="card-meta"><span class="ticket-key">LOC-${ticket.number}</span><span class="spacer"></span>${ticket.comments.length ? `<span>◯ ${ticket.comments.length}</span>` : ""}<span class="priority" style="color:${priority[1]}" title="${ticket.priority} priority">${priority[0]}</span></div>
     </article>`;
   }
@@ -369,6 +591,7 @@
             ${field("Priority", prioritySelect("medium"))}
             ${field("Sprint", sprintOptions(chosenSprint))}
           </div>
+          ${team ? selectAssignee() : ""}
           ${state.labels.length ? field("Labels", labelPicker([])) : ""}
         </div>
         <div class="modal-foot"><span class="spacer"></span><button type="button" class="button" data-close-modal>Cancel</button><button class="button primary" type="submit">Create ticket</button></div>
@@ -389,7 +612,8 @@
             ${field("Sprint", sprintOptions(ticket.sprintId || ""))}
           </div>
           ${field("Description", `<textarea name="description" placeholder="Add useful context">${esc(ticket.description)}</textarea>`)}
-          ${field("Private notes", `<textarea name="notes" placeholder="Personal implementation notes">${esc(ticket.notes)}</textarea>`)}
+          ${team ? selectAssignee(ticket.assigneeId) : ""}
+          ${field(team ? "Shared notes" : "Private notes", `<textarea name="notes" placeholder="${team ? "Notes visible to the team" : "Personal implementation notes"}">${esc(ticket.notes)}</textarea>`)}
           ${state.labels.length ? field("Labels", labelPicker(ticket.labelIds)) : ""}
           <div class="divider"></div>
           <h3 class="section-title">Comments</h3>
@@ -447,7 +671,7 @@
 
   function commentsHTML(ticket) {
     if (!ticket.comments.length) return '<p class="created">No comments yet.</p>';
-    return ticket.comments.map(comment => `<div class="comment"><div class="comment-head"><span>● Local user</span><span>${formatDate(comment.createdAt, true)}</span></div><p>${esc(comment.body)}</p></div>`).join("");
+    return ticket.comments.map(comment => `<div class="comment"><div class="comment-head"><span>● ${esc(team ? (team.members.find(member => member.id === comment.authorId)?.username || "Team member") : "Local user")}</span><span>${formatDate(comment.createdAt, true)}</span></div><p>${esc(comment.body)}</p></div>`).join("");
   }
 
   function field(label, control) {
@@ -496,7 +720,7 @@
     ui.settingsTab = tab;
     showModal(`
       <div class="modal settings-modal">
-        <div class="modal-head"><div><h2>Manage workspace</h2><p>Customize the workflow for this local project</p></div><span style="flex:1"></span><button class="button" data-close-modal>Done</button></div>
+        <div class="modal-head"><div><h2>Manage workspace</h2><p>Customize the workflow for this project</p></div><span style="flex:1"></span><button class="button" data-close-modal>Done</button></div>
         <div class="settings-layout">
           <nav class="settings-nav">${["project","columns","labels","sprints"].map(item => `<button class="${ui.settingsTab === item ? "active" : ""}" data-settings-tab="${item}">${item[0].toUpperCase() + item.slice(1)}</button>`).join("")}</nav>
           <section class="settings-content" id="settings-content">${settingsContent()}</section>
@@ -560,9 +784,21 @@
 
   function showModal(html) {
     $("#modal-root").innerHTML = `<div class="modal-backdrop">${html}</div>`;
+    if (team) {
+      $("#app").inert = true;
+      const dialog = $(".modal");
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.querySelector('input:not([type="hidden"]), button')?.focus();
+    }
   }
 
-  function closeModal() { $("#modal-root").innerHTML = ""; }
+  function closeModal() {
+    const wasTeamPanel = team && $("#team-title");
+    $("#modal-root").innerHTML = "";
+    if (team) $("#app").inert = false;
+    if (wasTeamPanel) $('[data-action="team"]')?.focus();
+  }
   function refreshSettings() { $("#settings-content").innerHTML = settingsContent(); }
 
   document.addEventListener("click", event => {
@@ -623,6 +859,13 @@
     }
 
     const action = actionElement.dataset.action;
+    if (action === "team-start") return startTeam();
+    if (action === "team") return showTeam();
+    if (action === "team-retry") return saveTeam();
+    if (action === "team-reload") return reloadTeam();
+    if (action === "team-download") return downloadTeamDraft();
+    if (action === "team-import") return importProjects(readFallback());
+    if (action === "team-member") return changeMembership(actionElement);
     if (action === "toggle-emoji-picker") {
       const control = actionElement.closest(".emoji-picker-control");
       const shouldOpen = !control.classList.contains("open");
@@ -650,6 +893,13 @@
   });
 
   document.addEventListener("change", event => {
+    if (event.target.id === "team-draft-file") return importDraft(event.target.files[0]);
+    if (event.target.id === "team-assignee-filter") {
+      team.filter = event.target.value;
+      render();
+      $("#team-assignee-filter")?.focus();
+      return;
+    }
     if (event.target.id === "sprint-picker") { ui.selectedSprintId = event.target.value; render(); return; }
     const columnRow = event.target.closest("[data-column-row]");
     if (columnRow && (event.target.matches(".setting-name") || event.target.matches(".color-select"))) {
@@ -725,6 +975,7 @@
         id: uid(), number: state.nextTicketNumber++, title: data.get("title").trim(),
         description: data.get("description").trim(), notes: "", columnId: data.get("columnId"),
         sprintId: data.get("sprintId") || null, labelIds: selectedLabels(form), priority: data.get("priority"),
+        ...(team ? { assigneeId: data.get("assigneeId") || null } : {}),
         comments: [], createdAt: now(), updatedAt: now()
       });
       save("Ticket created"); closeModal(); render();
@@ -739,6 +990,7 @@
       ticket.sprintId = data.get("sprintId") || null;
       ticket.priority = data.get("priority");
       ticket.labelIds = selectedLabels(form);
+      if (team) ticket.assigneeId = data.get("assigneeId") || null;
       ticket.updatedAt = now();
       save("Ticket saved"); closeModal(); render();
     }
@@ -761,6 +1013,10 @@
 
   document.addEventListener("keydown", event => {
     if (event.key === "Escape" && $(".modal-backdrop")) closeModal();
+    if (team && (event.key === "Enter" || event.key === " ") && event.target.classList?.contains("card")) {
+      event.preventDefault();
+      showTicket(event.target.dataset.ticketId);
+    }
   });
 
   document.addEventListener("mousedown", event => {
@@ -813,7 +1069,7 @@
     const body = input.value.trim();
     if (!body) return;
     const ticket = state.tickets.find(item => item.id === form.dataset.ticketId);
-    ticket.comments.push({ id: uid(), body, createdAt: now() });
+    ticket.comments.push({ id: uid(), body, createdAt: now(), ...(team ? { authorId: team.me.id } : {}) });
     ticket.updatedAt = now();
     input.value = "";
     $("#comment-list").innerHTML = commentsHTML(ticket);
@@ -852,7 +1108,7 @@
     state = project;
     portfolio.activeProjectId = project.id;
     ui.selectedSprintId = defaultSprintId();
-    save();
+    if (!team) save();
     render();
     showSettings("project");
   }
@@ -899,7 +1155,17 @@
     save("Sprint deleted"); refreshSettings();
   }
 
-  window.cardloftNewTicket = () => showNewTicket();
-  save();
-  render();
+  window.cardloftNewTicket = () => { if (state) showNewTicket(); };
+  if (team) {
+    startTeam();
+    window.addEventListener("beforeunload", event => {
+      if (team.dirty || team.saving) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
+  } else {
+    save();
+    render();
+  }
 })();

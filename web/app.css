@@ -244,3 +244,66 @@ body.dragging-ticket, body.dragging-ticket * { cursor: grabbing !important; }
   .board-switcher button { width: 31px; justify-content: center; padding: 4px; }
   .sprint-picker { width: 135px; }
 }
+
+.team-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 13px;
+}
+.team-toolbar label,
+.team-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.team-toolbar select { width: auto; }
+#team-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.card-assignee {
+  display: block;
+  margin: 5px 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-members { list-style: none; padding: 0; margin: 0 0 14px; }
+.team-member {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+.team-member strong { overflow-wrap: anywhere; }
+.team-member small { display: block; color: var(--muted); }
+
+.team-import { margin-top: 14px; }
+
+.team-shell .card:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+@media (max-width: 700px) {
+  .team-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .team-shell .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
+  .team-shell .sidebar-brand { padding: 8px 14px; }
+  .team-shell .sidebar-brand span { display: none; }
+  .team-shell .projects-heading { padding-top: 0; padding-bottom: 0; }
+  .team-shell .project-list { max-height: 86px; padding-bottom: 3px; }
+  .team-shell .sidebar-footer { display: flex; gap: 4px; padding: 4px 7px; }
+  .team-shell .sidebar-footer button { min-height: 44px; }
+  .team-shell .topbar { flex-wrap: wrap; min-height: 0; gap: 8px; padding: 8px 12px; }
+  .team-shell .heading { flex: 1 1 100%; }
+  .team-shell .board-switcher { position: static; transform: none; overflow: auto; max-width: 100%; }
+  .team-shell .board-switcher button { flex: 0 0 40px; height: 40px; }
+  .team-shell .top-actions { margin-left: 0; flex-wrap: wrap; }
+  .team-shell .top-actions .button { min-height: 44px; }
+  .team-toolbar { padding: 6px 12px; }
+}

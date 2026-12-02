@@ -2,3 +2,5 @@
 !Dockerfile
 !web/
 !web/**
+!server.js
+!workspace.js

@@ -1,6 +1,6 @@
 # Cardloft
 
-A private, offline kanban board for macOS and Windows. No account, no cloud, no tracking — your projects live in a single JSON file on your own computer.
+A kanban board with an offline desktop app for macOS and Windows and an optional self-hosted team workspace.
 
 **Website:** https://nikolaops.github.io/cardloft/
 
@@ -56,12 +56,29 @@ Open [http://localhost:3300](http://localhost:3300). Set `CARDLOFT_PORT` to chan
 
 Boards are stored in the browser's local storage for that URL and browser profile. A different URL or profile has its own workspace.
 
+## Self-hosted team workspace
+
+Build the `team` target with `docker build --target team -t cardloft-team .`. Run a single instance as UID 1000 with a writable volume at `/var/lib/cardloft`. The shared workspace, team directory and revision are stored together in `team.json`. Back up the volume.
+
+Keep the team container's port 8080 on a private network. A trusted reverse proxy must authenticate every request and set these headers using its own credentials and verified identity:
+
+| Header | Proxy supplies |
+| --- | --- |
+| `X-Cardloft-Proxy-Key` | A private random key of at least 32 characters |
+| `X-Cardloft-User-Id` | A stable identifier from the identity provider, using letters, digits, hyphens or underscores |
+| `X-Cardloft-Username` | The verified account username |
+
+Override any client-supplied values for those headers. Set the same key in the container using `CARDLOFT_PROXY_KEY_FILE` or `CARDLOFT_PROXY_KEY`. Configure `CARDLOFT_TEAM_ADMINS` with comma-separated verified usernames to grant suspension and restore controls. Admission and sign-in are managed by the identity provider.
+
+All admitted team members can edit shared projects and assign tickets. Users appear in the directory after their first sign-in. Existing browser workspaces can be copied from **Team members → Import projects from this browser**. Tickets, notes and comments in imported projects become visible to the team. If another edit wins a save conflict, download your draft before loading the current workspace. You can import the draft as a separate project copy.
+
 ## Building from source
 
 Both builds run on macOS with Command Line Tools installed. The Windows build also needs the [.NET SDK](https://dotnet.microsoft.com/download) (8 or newer).
 
 ```bash
-node tests/state.test.js      # web UI state tests
+node tests/state.test.js      # offline web UI state tests
+node --test tests/team.test.js # hosted workspace and access tests
 ./scripts/build-macos.sh      # build/dist/Cardloft-<version>-macos.dmg
 ./scripts/build-windows.sh    # build/dist/Cardloft-<version>-windows.zip
 ```
